@@ -1,0 +1,309 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+import time
+import logging
+
+from zoneinfo import ZoneInfo
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.common.exceptions import TimeoutException
+
+
+# =============================
+#  Config & Errors
+# =============================
+
+@dataclass(frozen=True)
+class PinturaConfig:
+    base_url: str
+    user: str
+    password: str
+    tz: ZoneInfo = ZoneInfo("America/Lima")
+    # Timeouts (s)
+    page_timeout: int = 60
+    download_timeout: int = 300  # pintura suele tardar más
+
+
+class PinturaError(RuntimeError):
+    pass
+
+
+# =============================
+#  API principal
+# =============================
+
+def generate_pintura_report(driver, downloads_dir: Path, cfg: PinturaConfig) -> Path:
+    """Camino único para generar el reporte de PINTURA (mes actual -> hoy).
+    Sin reintentos: si falla, levanta PinturaError.
+    Retorna el Path renombrado: REPORTE_PINTURA_YYYYmmdd_HHMMSS.xls/xlsx
+    """
+    log = logging.getLogger("stage1.pintura")
+    log.info("Validando carpeta de descargas")
+    _validate_preauthorized(downloads_dir)
+
+    log.info("Login en eSUM")
+    _login(driver, cfg)
+
+    log.info("Abriendo menú de reportes")
+    _open_reports_menu(driver, cfg)
+
+    log.info("Entrando a subreporte Pintura")
+    _enter_pintura_subreport(driver, cfg)
+
+    log.info("Esperando que la página de Pintura esté lista")
+    _wait_pintura_ready(driver, cfg)
+
+    log.info("Configurando fechas (inicio de mes -> hoy)")
+    _set_date_range_current_month(driver, cfg)
+
+    log.info("Generando reporte de Pintura")
+    _click_download(driver)
+
+    log.info("Esperando descarga del archivo")
+    downloaded = _wait_for_download(downloads_dir, cfg)
+
+    final = _rename_to_standard(downloaded, downloads_dir, cfg)
+    log.info(f"Archivo listo: {final}")
+    return final
+
+
+# =============================
+#  Etapas atómicas
+# =============================
+
+
+def _validate_preauthorized(downloads_dir: Path) -> None:
+    if not downloads_dir.exists():
+        raise PinturaError(f"downloads_dir no existe: {downloads_dir}")
+    if not downloads_dir.is_dir():
+        raise PinturaError(f"downloads_dir no es carpeta: {downloads_dir}")
+
+
+def _login(driver, cfg: PinturaConfig) -> None:
+    if not cfg.user or not cfg.password:
+        raise PinturaError("Credenciales vacías")
+    driver.set_page_load_timeout(cfg.page_timeout)
+    driver.get(cfg.base_url)
+
+    WebDriverWait(driver, cfg.page_timeout).until(EC.presence_of_element_located((By.ID, "usuario_l")))
+    driver.find_element(By.ID, "usuario_l").clear()
+    driver.find_element(By.ID, "usuario_l").send_keys(cfg.user)
+
+    driver.find_element(By.ID, "password_l").clear()
+    driver.find_element(By.ID, "password_l").send_keys(cfg.password)
+
+    driver.find_element(By.CSS_SELECTOR, "button.botonreg.btonper").click()
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.any_of(
+            EC.url_contains("principal.php"),
+            EC.presence_of_element_located((By.CSS_SELECTOR, "button.action.action--menu")),
+        )
+    )
+
+
+def _open_reports_menu(driver, cfg: PinturaConfig) -> None:
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, "button.action.action--menu"))
+    ).click()
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, "nav.menu.menu--open"))
+    )
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, "a.mainmenu__item[name='Reportes']"))
+    ).click()
+
+
+def _enter_pintura_subreport(driver, cfg: PinturaConfig) -> None:
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, ".menusupreportes"))
+    )
+
+    tile = WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, ".menusupreportes .baccrapido[name='ReportePintura']"))
+    )
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", tile)
+    time.sleep(0.2)
+    try:
+        tile.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", tile)
+
+
+def _wait_pintura_ready(driver, cfg: PinturaConfig) -> None:
+    # Documento listo
+    WebDriverWait(driver, cfg.page_timeout).until(
+        lambda d: d.execute_script("return document.readyState === 'complete'") is True
+    )
+    # Overlays comunes
+    try:
+        WebDriverWait(driver, 5).until(EC.invisibility_of_element_located((By.ID, "ModalFrm")))
+    except TimeoutException:
+        pass
+    for css in (".blockUI", ".modal-backdrop", "#loading", "#loading-mask"):
+        try:
+            WebDriverWait(driver, 2).until(EC.invisibility_of_element_located((By.CSS_SELECTOR, css)))
+        except TimeoutException:
+            pass
+
+    # Inputs y botón deben existir
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.ID, "frmPeriodo_Repot_Pintura_Inicio"))
+    )
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.ID, "frmPeriodo_Repot_Pintura_Fin"))
+    )
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.ID, "btndescargar_repot_repuesto"))
+    )
+
+def _wait_for_download(downloads_dir: Path, cfg: PinturaConfig) -> Path:
+    """Espera un archivo nuevo .xls/.xlsx descargado completamente."""
+    log = logging.getLogger("stage1.pintura")
+    before = {p.name for p in downloads_dir.glob("*.xls")} | {p.name for p in downloads_dir.glob("*.xlsx")}
+    deadline = time.time() + cfg.download_timeout
+    while time.time() < deadline:
+        if any(downloads_dir.glob("*.crdownload")):
+            log.debug("Descarga en curso detectada (.crdownload)")
+            time.sleep(1)
+            continue
+        candidates = list(downloads_dir.glob("*.xls")) + list(downloads_dir.glob("*.xlsx"))
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in candidates:
+            if p.name in before or p.stat().st_size == 0:
+                continue
+            size1 = p.stat().st_size
+            time.sleep(0.5)
+            size2 = p.stat().st_size
+            if size2 >= size1 and size2 > 0:
+                log.info(f"Archivo descargado detectado: {p} (tamaño estable)")
+                return p
+        time.sleep(1)
+    raise PinturaError("Timeout esperando la descarga del archivo de Pintura")
+
+def _looks_iso_date(s: str) -> bool:
+    return bool(s) and len(s) == 10 and s[4] == '-' and s[7] == '-'
+
+def _parse_date_loose(s: str):
+    from datetime import datetime as _dt
+    s = (s or "").strip()
+    # dd/MM/YYYY
+    try:
+        if "/" in s:
+            return _dt.strptime(s, "%d/%m/%Y").date()
+        if "-" in s:
+            return _dt.strptime(s, "%Y-%m-%d").date()
+    except Exception:
+        pass
+    # fallbacks comunes
+    for fmt in ("%d-%m-%Y", "%m/%d/%Y"):
+        try:
+            return _dt.strptime(s, fmt).date()
+        except Exception:
+            continue
+    raise PinturaError(f"Formato de fecha no reconocido: '{s}'")
+
+def _set_date_range_current_month(driver, cfg: PinturaConfig) -> None:
+    now = datetime.now(cfg.tz)
+    dd_start = now.replace(day=1).strftime("%d/%m/%Y")
+    dd_end   = now.strftime("%d/%m/%Y")
+    iso_start = now.replace(day=1).strftime("%Y-%m-%d")
+    iso_end   = now.strftime("%Y-%m-%d")
+
+    _set_input_value(driver, "frmPeriodo_Repot_Pintura_Inicio", dd_value=dd_start, iso_value=iso_start)
+    _set_input_value(driver, "frmPeriodo_Repot_Pintura_Fin",   dd_value=dd_end,   iso_value=iso_end)
+
+    # Validación por equivalencia (acepta dd/MM/YYYY o YYYY-MM-DD)
+    got_start = (driver.find_element(By.ID, "frmPeriodo_Repot_Pintura_Inicio").get_attribute("value") or "").strip()
+    got_end   = (driver.find_element(By.ID, "frmPeriodo_Repot_Pintura_Fin").get_attribute("value") or "").strip()
+
+    if _parse_date_loose(got_start) != _parse_date_loose(dd_start) or \
+       _parse_date_loose(got_end)   != _parse_date_loose(dd_end):
+        raise PinturaError(
+            f"Fechas incorrectas: inicio='{got_start}', fin='{got_end}' (esperado {dd_start}..{dd_end})"
+        )
+
+
+def _set_input_value(driver, element_id: str, dd_value: str, iso_value: str) -> None:
+    el = WebDriverWait(driver, 20).until(EC.presence_of_element_located((By.ID, element_id)))
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
+    time.sleep(0.2)
+
+    input_type = (el.get_attribute("type") or "").lower()
+    current = (el.get_attribute("value") or "").strip()
+
+    use_iso = input_type == "date" or _looks_iso_date(current)
+    val = iso_value if use_iso else dd_value
+
+    driver.execute_script("""
+        const el = arguments[0], val = arguments[1];
+        el.value = val;
+        el.dispatchEvent(new Event('input',  { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    """, el, val)
+
+
+def _click_download(driver) -> None:
+    btn = WebDriverWait(driver, 30).until(
+        EC.element_to_be_clickable((By.ID, "btndescargar_repot_repuesto"))
+    )
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", btn)
+    time.sleep(0.3)
+    try:
+        btn.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", btn)
+
+
+def _wait_for_download(downloads_dir: Path, cfg: PinturaConfig) -> Path:
+    """Busca preferentemente `reporte_pintura_eSUM_{YYYY-mm-dd}*` y si no, cualquier xls/xlsx nuevo.
+    Si no llega en `download_timeout`, falla.
+    """
+    prefix = f"reporte_pintura_eSUM_{datetime.now(cfg.tz).strftime('%Y-%m-%d')}"
+
+    before = {p.name for p in downloads_dir.glob("*.xls")} | {p.name for p in downloads_dir.glob("*.xlsx")}
+    deadline = time.time() + cfg.download_timeout
+
+    while time.time() < deadline:
+        if any(downloads_dir.glob("*.crdownload")):
+            time.sleep(1)
+            continue
+
+        candidates = list(downloads_dir.glob(f"{prefix}*"))
+        if not candidates:
+            candidates = list(downloads_dir.glob("*.xls")) + list(downloads_dir.glob("*.xlsx"))
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+        for p in candidates:
+            if p.name in before:
+                continue
+            if p.stat().st_size == 0:
+                continue
+            size1 = p.stat().st_size
+            time.sleep(0.5)
+            size2 = p.stat().st_size
+            if size2 >= size1 and size2 > 0:
+                return p
+
+        time.sleep(1)
+
+    raise PinturaError("Timeout esperando la descarga del archivo de Pintura")
+
+
+def _rename_to_standard(path: Path, downloads_dir: Path, cfg: PinturaConfig) -> Path:
+    ts = datetime.now(cfg.tz).strftime("%Y%m%d_%H%M%S")
+    ext = path.suffix.lower() or ".xls"
+    if ext not in (".xls", ".xlsx"):
+        ext = ".xls"
+    target_dir = downloads_dir / "pintura"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"REPORTE_PINTURA_{ts}{ext}"
+    path.rename(target)
+    return target

@@ -1,0 +1,25 @@
+.venv/
+.env
+*/__pycache__/
+*.pyc
+./app/src/stage1/__pycache__/
+./app/src/stage2/__pycache__/
+/app/src/downloads/
+/app/src/*/__pycache__
+/app/src/data
+/app/downloads
+/downloads
+/logs
+/run
+
+# Microsoft Graph API credentials (NUNCA subir al repo)
+graph_credentials.json
+graph_token.json
+
+# Gmail API credentials (legacy)
+credentials.json
+token.json
+sa.json
+
+renovacion_service.pid
+renovacion_standalone.log*

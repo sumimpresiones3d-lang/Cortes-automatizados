@@ -1,0 +1,66 @@
+remote: error: GH013: Repository rule violations found for refs/heads/main.        
+remote: 
+remote: - GITHUB PUSH PROTECTION        
+remote:   ÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇö        
+remote:     Resolve the following violations before pushing again        
+remote: 
+remote:     - Push cannot contain secrets        
+remote: 
+remote:             
+remote:      (?) Learn how to resolve a blocked push        
+remote:      https://docs.github.com/code-security/secret-scanning/working-with-secret-scanning-and-push-protection/working-with-push-protection-from-the-command-line#resolving-a-blocked-push        
+remote:             
+remote:             
+remote:       ÔÇöÔÇö Google Cloud Service Account Credentials ÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇö        
+remote:        locations:        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: sa.json:1        
+remote:             
+remote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.        
+remote:        https://github.com/sumimpresiones3d-lang/Cortes-automatizados/security/secret-scanning/unblock-secret/3BPGci0Xp3Jy9Yqal0Ld8JDw7gp        
+remote:             
+remote:             
+remote:       ÔÇöÔÇö Google OAuth Access Token ÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇö        
+remote:        locations:        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: token.json:1        
+remote:             
+remote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.        
+remote:        https://github.com/sumimpresiones3d-lang/Cortes-automatizados/security/secret-scanning/unblock-secret/3BPHDoSPqufyYcChyZQ1bQZE3jn        
+remote:             
+remote:             
+remote:       ÔÇöÔÇö Google OAuth Client ID ÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇö        
+remote:        locations:        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: credentials.json:1        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: token.json:1        
+remote:             
+remote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.        
+remote:        https://github.com/sumimpresiones3d-lang/Cortes-automatizados/security/secret-scanning/unblock-secret/3BPHDi3Q7Xc6pOBUsjdwFM6Ybx9        
+remote:             
+remote:             
+remote:       ÔÇöÔÇö Google OAuth Refresh Token ÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇö        
+remote:        locations:        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: token.json:1        
+remote:             
+remote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.        
+remote:        https://github.com/sumimpresiones3d-lang/Cortes-automatizados/security/secret-scanning/unblock-secret/3BPHDjcSJtOWP71zlcZW2sghdQY        
+remote:             
+remote:             
+remote:       ÔÇöÔÇö Google OAuth Client Secret ÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇöÔÇö        
+remote:        locations:        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: credentials.json:1        
+remote:          - commit: aed9fa220094e5f482540c1046565c168d445be8        
+remote:            path: token.json:1        
+remote:             
+remote:        (?) To push, remove secret from commit(s) or follow this URL to allow the secret.        
+remote:        https://github.com/sumimpresiones3d-lang/Cortes-automatizados/security/secret-scanning/unblock-secret/3BPHDjXVRsioFoe2r0O7r2jn77C        
+remote:             
+remote: 
+remote: 
+To https://github.com/sumimpresiones3d-lang/Cortes-automatizados.git
+ ! [remote rejected] main -> main (push declined due to repository rule violations)
+error: failed to push some refs to 'https://github.com/sumimpresiones3d-lang/Cortes-automatizados.git'

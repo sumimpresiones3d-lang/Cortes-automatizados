@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Sequence, Optional
+import time
+import logging
+
+from zoneinfo import ZoneInfo
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait, Select
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.common.exceptions import TimeoutException
+
+
+# =============================
+#  Config & Errors
+# =============================
+
+@dataclass(frozen=True)
+class UbicacionConfig:
+    base_url: str
+    user: str
+    password: str
+    tz: ZoneInfo = ZoneInfo("America/Lima")
+    # Filtros de taller
+    taller_text: Optional[str] = "VARI OVALO"
+    taller_values: Sequence[str] = ("3", "50")
+    # Timeouts (s)
+    page_timeout: int = 60
+    download_timeout: int = 180
+
+
+class UbicacionError(RuntimeError):
+    pass
+
+
+# =============================
+#  API principal
+# =============================
+
+def generate_ubicacion_report(driver, downloads_dir: Path, cfg: UbicacionConfig) -> Path:
+    """Camino único y determinista para generar el reporte de UBICACIÓN.
+    Sin reintentos. Si algo falla -> UbicacionError.
+
+    Requisitos:
+    - `driver` ya configurado para descargar a `downloads_dir` en headless.
+
+    Retorna: ruta del archivo renombrado `REPORTE_UBICACION_YYYYmmdd_HHMMSS.(xls|xlsx)`.
+    """
+    log = logging.getLogger("stage1.ubicacion")
+    log.info("Validando carpeta de descargas")
+    _validate_preauthorized(downloads_dir)
+
+    log.info("Login en eSUM")
+    _login(driver, cfg)
+
+    log.info("Abriendo menú de reportes")
+    _open_reports_menu(driver, cfg)
+
+    log.info("Entrando a subreporte Ubicación")
+    _enter_ubicacion_subreport(driver, cfg)
+
+    log.info("Esperando que la página de Ubicación esté lista")
+    _wait_ubicacion_ready(driver, cfg)
+
+    log.info("Seleccionando Taller")
+    _select_filters(driver, cfg)
+
+    log.info("Generando reporte de Ubicación")
+    _click_generate(driver)
+
+    log.info("Esperando descarga del archivo")
+    downloaded = _wait_for_download(downloads_dir, cfg)
+
+    final_path = _rename_to_standard(downloaded, downloads_dir, cfg)
+    log.info(f"Archivo listo: {final_path}")
+    return final_path
+
+
+# =============================
+#  Etapas atómicas
+# =============================
+
+
+def _validate_preauthorized(downloads_dir: Path) -> None:
+    if not downloads_dir.exists():
+        raise UbicacionError(f"downloads_dir no existe: {downloads_dir}")
+    if not downloads_dir.is_dir():
+        raise UbicacionError(f"downloads_dir no es carpeta: {downloads_dir}")
+
+
+def _login(driver, cfg: UbicacionConfig) -> None:
+    if not cfg.user or not cfg.password:
+        raise UbicacionError("Credenciales vacías")
+
+    driver.set_page_load_timeout(cfg.page_timeout)
+    driver.get(cfg.base_url)
+
+    WebDriverWait(driver, cfg.page_timeout).until(EC.presence_of_element_located((By.ID, "usuario_l")))
+    driver.find_element(By.ID, "usuario_l").clear()
+    driver.find_element(By.ID, "usuario_l").send_keys(cfg.user)
+
+    driver.find_element(By.ID, "password_l").clear()
+    driver.find_element(By.ID, "password_l").send_keys(cfg.password)
+
+    driver.find_element(By.CSS_SELECTOR, "button.botonreg.btonper").click()
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.any_of(
+            EC.url_contains("principal.php"),
+            EC.presence_of_element_located((By.CSS_SELECTOR, "button.action.action--menu")),
+        )
+    )
+
+
+def _open_reports_menu(driver, cfg: UbicacionConfig) -> None:
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, "button.action.action--menu"))
+    ).click()
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, "nav.menu.menu--open"))
+    )
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, "a.mainmenu__item[name='Reportes']"))
+    ).click()
+
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.ID, "LibsReportes_TallerId"))
+    )
+
+
+def _enter_ubicacion_subreport(driver, cfg: UbicacionConfig) -> None:
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, ".menusupreportes"))
+    )
+
+    # Preferido por el código legacy: tile name="ReportesUbicacionAutoFT"
+    try:
+        tile = WebDriverWait(driver, cfg.page_timeout).until(
+            EC.element_to_be_clickable((By.CSS_SELECTOR, ".menusupreportes .baccrapido[name='ReportesUbicacionAutoFT']"))
+        )
+    except TimeoutException:
+        # Algunas UIs lo agrupan bajo "Reportes" y dentro cambian el contenido
+        tile = WebDriverWait(driver, cfg.page_timeout).until(
+            EC.element_to_be_clickable((By.CSS_SELECTOR, ".menusupreportes .baccrapido[name='Reportes']"))
+        )
+
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", tile)
+    time.sleep(0.2)
+    try:
+        tile.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", tile)
+
+
+def _wait_ubicacion_ready(driver, cfg: UbicacionConfig) -> None:
+    # Documento listo
+    WebDriverWait(driver, cfg.page_timeout).until(
+        lambda d: d.execute_script("return document.readyState === 'complete'") is True
+    )
+    # Overlays fuera
+    try:
+        WebDriverWait(driver, 5).until(EC.invisibility_of_element_located((By.ID, "ModalFrm")))
+    except TimeoutException:
+        pass
+    for css in (".blockUI", ".modal-backdrop", "#loading", "#loading-mask"):
+        try:
+            WebDriverWait(driver, 2).until(EC.invisibility_of_element_located((By.CSS_SELECTOR, css)))
+        except TimeoutException:
+            pass
+
+    # Elementos clave
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.presence_of_element_located((By.ID, "LibsReportes_Ubicacion_Auto_TallerId"))
+    )
+    WebDriverWait(driver, cfg.page_timeout).until(
+        EC.element_to_be_clickable((By.ID, "btnCargaAutos"))
+    )
+
+
+def _select_filters(driver, cfg: UbicacionConfig) -> None:
+    # Taller de Ubicación
+    if not _select_dropdown(
+        driver,
+        select_id="LibsReportes_Ubicacion_Auto_TallerId",
+        desired_text=cfg.taller_text,
+        desired_values=cfg.taller_values,
+    ):
+        opts = [o.text.strip() for o in Select(driver.find_element(By.ID, "LibsReportes_Ubicacion_Auto_TallerId")).options]
+        raise UbicacionError(f"No se pudo seleccionar Taller de Ubicación. Opciones: {opts}")
+
+    _assert_selected_text(driver, "LibsReportes_Ubicacion_Auto_TallerId", cfg.taller_text or "")
+
+
+def _click_generate(driver) -> None:
+    btn = WebDriverWait(driver, 30).until(
+        EC.element_to_be_clickable((By.ID, "btnCargaAutos"))
+    )
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", btn)
+    time.sleep(0.3)
+    try:
+        btn.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", btn)
+
+
+def _wait_for_download(downloads_dir: Path, cfg: UbicacionConfig) -> Path:
+    """Espera un archivo nuevo. El legacy suele usar el prefijo
+    `reporte_flujo_trabajo_eSUM_{YYYY-mm-dd}` para Ubicación también.
+    Si no llega a tiempo -> UbicacionError.
+    """
+    # Prefijo esperado en varias instalaciones para Ubicación
+    prefix = f"reporte_flujo_trabajo_eSUM_{datetime.now(cfg.tz).strftime('%Y-%m-%d')}"
+
+    before = {p.name for p in downloads_dir.glob("*.xls")} | {p.name for p in downloads_dir.glob("*.xlsx")}
+    deadline = time.time() + cfg.download_timeout
+
+    log = logging.getLogger("stage1.ubicacion")
+    while time.time() < deadline:
+        if any(downloads_dir.glob("*.crdownload")):
+            log.debug("Descarga en curso detectada (.crdownload)")
+            time.sleep(1)
+            continue
+
+        # Preferimos prefijo y luego cualquier xls/xlsx
+        candidates = list(downloads_dir.glob(f"{prefix}*"))
+        if not candidates:
+            candidates = list(downloads_dir.glob("*.xls")) + list(downloads_dir.glob("*.xlsx"))
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+        for p in candidates:
+            if p.name in before:
+                continue
+            if p.stat().st_size == 0:
+                continue
+            size1 = p.stat().st_size
+            time.sleep(0.5)
+            size2 = p.stat().st_size
+            if size2 >= size1 and size2 > 0:
+                log.info(f"Archivo descargado detectado: {p} (tamaño estable)")
+                return p
+
+        time.sleep(1)
+
+    raise UbicacionError("Timeout esperando la descarga del archivo de Ubicación")
+
+
+def _rename_to_standard(path: Path, downloads_dir: Path, cfg: UbicacionConfig) -> Path:
+    ts = datetime.now(cfg.tz).strftime("%Y%m%d_%H%M%S")
+    ext = path.suffix.lower() or ".xls"
+    if ext not in (".xls", ".xlsx"):
+        ext = ".xls"
+    target_dir = downloads_dir / "ubicacion"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"REPORTE_UBICACION_{ts}{ext}"
+    path.rename(target)
+    log = logging.getLogger("stage1.ubicacion")
+    log.info(f"Archivo de Ubicación renombrado: {target}")
+    return target
+
+
+# =============================
+#  Utilidades
+# =============================
+
+def _select_dropdown(driver, select_id: str, desired_text: Optional[str], desired_values: Sequence[str] | None = None) -> bool:
+    el = WebDriverWait(driver, 20).until(EC.element_to_be_clickable((By.ID, select_id)))
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
+    time.sleep(0.2)
+    try:
+        el.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", el)
+
+    sel = Select(el)
+
+    # 1) por texto normalizado
+    if desired_text:
+        want = _norm(desired_text)
+        for opt in sel.options:
+            if _norm(opt.text) == want:
+                try:
+                    opt.click()
+                except Exception:
+                    try:
+                        sel.select_by_visible_text(opt.text)
+                    except Exception:
+                        if opt.get_attribute("value"):
+                            sel.select_by_value(opt.get_attribute("value"))
+                return True
+
+    # 2) por value
+    if desired_values:
+        vset = {str(v).strip() for v in desired_values}
+        for opt in sel.options:
+            val = (opt.get_attribute("value") or "").strip()
+            if val in vset:
+                try:
+                    sel.select_by_value(val)
+                except Exception:
+                    try:
+                        opt.click()
+                    except Exception:
+                        pass
+                return True
+
+    return False
+
+
+def _assert_selected_text(driver, select_id: str, expected_text: str) -> None:
+    sel = Select(driver.find_element(By.ID, select_id))
+    got = _norm(sel.first_selected_option.text)
+    want = _norm(expected_text)
+    if got != want:
+        raise UbicacionError(f"'{select_id}' quedó en '{got}', no en '{want}'")
+
+
+def _norm(s: Optional[str]) -> str:
+    return " ".join((s or "").strip().lower().split())
